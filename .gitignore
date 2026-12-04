@@ -9,6 +9,14 @@ __pycache__/
 .venv/
 venv/
 
+# Local database and uploaded resumes
+backend/*.db*
+backend/*.sqlite*
+backend/uploads/
+
+# Duplicate nested checkout is not part of this deployment
+/TalentMatch-AI/
+
 # Environment secrets
 .env
 .env.*

@@ -67,6 +67,15 @@ class MatchingEngineTests(unittest.TestCase):
         self.assertEqual([item["job_id"] for item in ranked], [2, 4])
         self.assertEqual([item["rank"] for item in ranked], [1, 2])
 
+    def test_candidate_ranking_has_deterministic_tie_breaks(self):
+        matches = [
+            {"candidate_id": 9, "match_percentage": 80, "matched_skills": ["python"]},
+            {"candidate_id": 3, "match_percentage": 80, "matched_skills": ["python"]},
+        ]
+        ranked = rank_matches(matches)
+        self.assertEqual([item["candidate_id"] for item in ranked], [3, 9])
+        self.assertEqual([item["rank"] for item in ranked], [1, 2])
+
     def test_empty_resume_and_job_have_zero_score(self):
         result = score_job_match("", "", "")
         self.assertEqual(result["match_percentage"], 0.0)

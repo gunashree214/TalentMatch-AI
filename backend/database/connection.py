@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Generator
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker, declarative_base
 
@@ -19,23 +19,46 @@ def required_setting(name: str) -> str:
     return value
 
 
-DATABASE_URL = URL.create(
-    drivername=os.getenv("DB_DRIVER", "mysql+pymysql"),
-    username=required_setting("DB_USER"),
-    password=required_setting("DB_PASSWORD"),
-    host=os.getenv("DB_HOST", "localhost"),
-    port=int(os.getenv("DB_PORT", "3306")),
-    database=required_setting("DB_NAME"),
-)
+DB_DRIVER = os.getenv("DB_DRIVER", "sqlite+pysqlite")
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_recycle=1800,
-    pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
-    max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "20")),
-    echo=os.getenv("SQL_ECHO", "false").lower() == "true",
-)
+if DB_DRIVER == "sqlite+pysqlite":
+    sqlite_path = (BASE_DIR / os.getenv("SQLITE_DB_NAME", "talentmatch.db")).resolve()
+    DATABASE_URL = URL.create(
+        drivername=DB_DRIVER,
+        database=str(sqlite_path),
+    )
+else:
+    DATABASE_URL = URL.create(
+        drivername=DB_DRIVER,
+        username=required_setting("DB_USER"),
+        password=required_setting("DB_PASSWORD"),
+        host=os.getenv("DB_HOST", "localhost"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        database=required_setting("DB_NAME"),
+    )
+
+engine_options = {
+    "pool_pre_ping": True,
+    "echo": os.getenv("SQL_ECHO", "false").lower() == "true",
+}
+if DB_DRIVER != "sqlite+pysqlite":
+    engine_options.update(
+        pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "1800")),
+        pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
+        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "20")),
+    )
+else:
+    engine_options["connect_args"] = {"check_same_thread": False}
+
+engine = create_engine(DATABASE_URL, **engine_options)
+
+if DB_DRIVER == "sqlite+pysqlite":
+    @event.listens_for(engine, "connect")
+    def enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()

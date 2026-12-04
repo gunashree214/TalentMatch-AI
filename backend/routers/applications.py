@@ -5,7 +5,7 @@ from database.connection import get_db
 from database.models import Application, Job, Resume
 from routers.auth import get_current_user
 from schemas.application import ApplicationCreate, ApplicationStatusUpdate
-from modules.matching_engine import score_job_match
+from services.matching_service import persist_match_result, score_resume_for_job
 
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
@@ -38,23 +38,17 @@ def apply_for_job(
     if existing:
         raise HTTPException(status_code=409, detail="You have already applied for this job")
 
+    match_score = score_resume_for_job(resume, job)
     application = Application(
         candidate_id=current_user.user_id,
         resume_id=resume.id,
         job_id=job.id,
         cover_letter=data.cover_letter,
         status="submitted",
-        match_score=score_job_match(
-            resume_text=resume.extracted_text or "",
-            job_title=job.title,
-            job_description=job.description,
-            required_skills=job.required_skills or [],
-            resume_skills=resume.skills or [],
-            experience_years=resume.experience_years,
-            experience_required=job.experience_required,
-        )["match_percentage"],
+        match_score=match_score["match_percentage"],
     )
     db.add(application)
+    persist_match_result(db, resume, job, match_score)
     db.commit()
     db.refresh(application)
     return application

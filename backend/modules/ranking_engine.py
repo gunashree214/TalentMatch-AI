@@ -7,7 +7,7 @@ def rank_matches(matches: list[dict]) -> list[dict]:
         key=lambda item: (
             -item["match_percentage"],
             -len(item.get("matched_skills", [])),
-            item.get("job_id", 0),
+            item.get("job_id", item.get("candidate_id", 0)),
         )
     )
 

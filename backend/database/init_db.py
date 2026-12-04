@@ -3,7 +3,7 @@ import logging
 
 from sqlalchemy import inspect, text
 
-from database.connection import engine, Base
+from database.connection import engine, Base, DB_DRIVER
 from database import models  # noqa: F401
 
 logging.basicConfig(level=logging.INFO)
@@ -101,10 +101,41 @@ def migrate_legacy_schema():
                 ))
 
 
+def migrate_matching_schema():
+    with engine.begin() as connection:
+        tables = set(inspect(connection).get_table_names())
+
+        if "match_results" in tables:
+            columns = table_columns(connection, "match_results")
+            if "candidate_rank" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE match_results ADD COLUMN candidate_rank INTEGER NULL"
+                ))
+
+        if "explanations" in tables:
+            columns = table_columns(connection, "explanations")
+            if "score_breakdown" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE explanations ADD COLUMN score_breakdown JSON NULL"
+                ))
+
+        if "applications" in tables:
+            indexes = {
+                index["name"]
+                for index in inspect(connection).get_indexes("applications")
+            }
+            if "ix_application_job_id" not in indexes:
+                connection.execute(text(
+                    "CREATE INDEX ix_application_job_id ON applications (job_id)"
+                ))
+
+
 def initialize_database():
     try:
         logger.info("Connecting to TalentMatch-AI database")
-        migrate_legacy_schema()
+        if DB_DRIVER != "sqlite+pysqlite":
+            migrate_legacy_schema()
+        migrate_matching_schema()
         Base.metadata.create_all(bind=engine)
         tables = sorted(inspect(engine).get_table_names())
         logger.info("Database initialization completed")

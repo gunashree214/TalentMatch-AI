@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
 from database.connection import get_db
-from database.models import Job
+from database.models import Job, SavedJob
 
 from schemas.job import (
     JobCreate,
@@ -84,6 +84,94 @@ def discover_published_jobs(
             for job in jobs
         ],
     }
+
+
+@router.get("/saved")
+def get_saved_jobs(
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if current_user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Candidate access required")
+
+    saved_jobs = (
+        db.query(SavedJob, Job)
+        .join(Job, SavedJob.job_id == Job.id)
+        .filter(
+            SavedJob.user_id == current_user.user_id,
+            Job.status == "published",
+        )
+        .order_by(SavedJob.created_at.desc())
+        .all()
+    )
+    return {
+        "total": len(saved_jobs),
+        "jobs": [
+            {
+                "job_id": job.id,
+                "title": job.title,
+                "company_name": job.company_name,
+                "location": job.location,
+                "work_mode": job.work_mode,
+                "employment_type": job.employment_type,
+                "salary_min": job.salary_min,
+                "salary_max": job.salary_max,
+                "description": job.description,
+                "required_skills": job.required_skills or [],
+                "experience_required": job.experience_required,
+                "created_at": job.created_at,
+                "saved_at": saved.created_at.isoformat() if saved.created_at else None,
+            }
+            for saved, job in saved_jobs
+        ],
+    }
+
+
+@router.post("/{job_id}/save")
+def save_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if current_user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Candidate access required")
+
+    job = db.query(Job).filter(
+        Job.id == job_id,
+        Job.status == "published",
+    ).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Published job not found")
+
+    saved_job = db.query(SavedJob).filter(
+        SavedJob.user_id == current_user.user_id,
+        SavedJob.job_id == job.id,
+    ).first()
+    if not saved_job:
+        db.add(SavedJob(user_id=current_user.user_id, job_id=job.id))
+        db.commit()
+
+    return {"saved": True, "job_id": job.id}
+
+
+@router.delete("/{job_id}/save")
+def unsave_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if current_user.role != "candidate":
+        raise HTTPException(status_code=403, detail="Candidate access required")
+
+    saved_job = db.query(SavedJob).filter(
+        SavedJob.user_id == current_user.user_id,
+        SavedJob.job_id == job_id,
+    ).first()
+    if saved_job:
+        db.delete(saved_job)
+        db.commit()
+
+    return {"saved": False, "job_id": job_id}
 
 
 # -----------------------------------------
@@ -261,13 +349,6 @@ def update_job(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
-    if job_data.salary_min is not None and job_data.salary_max is not None:
-        if job_data.salary_min > job_data.salary_max:
-            raise HTTPException(
-                status_code=400,
-                detail="Minimum salary cannot exceed maximum salary."
-            )
-
     job = get_recruiter_job(
         job_id,
         current_user.user_id,
@@ -281,6 +362,13 @@ def update_job(
         )
 
     update_data = job_data.model_dump(exclude_unset=True)
+    salary_min = update_data.get("salary_min", job.salary_min)
+    salary_max = update_data.get("salary_max", job.salary_max)
+    if salary_min is not None and salary_max is not None and salary_min > salary_max:
+        raise HTTPException(
+            status_code=400,
+            detail="Minimum salary cannot exceed maximum salary."
+        )
 
     for key, value in update_data.items():
         setattr(job, key, value)

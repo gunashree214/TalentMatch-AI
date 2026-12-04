@@ -27,12 +27,16 @@ export interface Job {
   salary_min?: number | null;
   salary_max?: number | null;
   created_at?: string;
+  saved_at?: string | null;
 }
 
 export interface Resume {
   resume_id: number;
   file_name: string;
   status: string;
+  skills?: string[];
+  experience_years?: number | null;
+  education?: string[];
 }
 
 export interface Match {
@@ -65,7 +69,7 @@ export interface Application {
 export interface CandidateDashboard {
   profile: { name: string; email: string };
   metrics: { resumes: number; applications: number; shortlisted: number };
-  recent_applications: Application[];
+  recent_applications: Array<Omit<Application, "job_id">>;
 }
 
 export interface RecruiterDashboard {
@@ -96,6 +100,16 @@ export interface Applicant {
   experience_years: number | null;
   status: string;
   match_score: number | null;
+  match_percentage: number;
+  rank: number;
+  matched_skills: string[];
+  missing_skills: string[];
+  score_breakdown: {
+    skills: number;
+    content_relevance: number;
+    experience_fit?: number;
+  };
+  message: string;
   applied_at: string;
 }
 

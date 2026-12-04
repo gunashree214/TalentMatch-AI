@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: talentmatch-api
+    runtime: python
+    plan: 0.5c-512mb
+    region: singapore
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    disk:
+      name: talentmatch-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.10
+      - key: APP_ENV
+        value: production
+      - key: SQLITE_DB_NAME
+        value: /var/data/talentmatch.db
+      - key: RESUME_UPLOAD_DIR
+        value: /var/data/uploads/resumes
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FRONTEND_URL
+        sync: false

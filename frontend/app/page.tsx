@@ -25,6 +25,7 @@ type View =
   | "overview"
   | "discover"
   | "matches"
+  | "saved"
   | "applications"
   | "jobs"
   | "applicants";
@@ -52,6 +53,7 @@ function Icon({
     pin: "M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z M12 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
     clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z M12 6v6l4 2",
     check: "m5 12 4 4L19 6",
+    bookmark: "M6 4h12v17l-6-4-6 4z",
   };
 
   return (
@@ -99,10 +101,12 @@ function statusClass(status: string) {
 function AppHeader({
   user,
   onSignIn,
+  onGetStarted,
   onSignOut,
 }: {
   user: User | null;
   onSignIn: () => void;
+  onGetStarted: () => void;
   onSignOut: () => void;
 }) {
   return (
@@ -128,7 +132,7 @@ function AppHeader({
             <button className="button button-quiet" onClick={onSignIn}>
               Sign in
             </button>
-            <button className="button button-primary button-small" onClick={onSignIn}>
+            <button className="button button-primary button-small" onClick={onGetStarted}>
               Get started <Icon name="arrow" size={16} />
             </button>
           </>
@@ -142,10 +146,16 @@ function JobCard({
   job,
   match,
   onApply,
+  saved = false,
+  onToggleSave,
+  saveDisabled = false,
 }: {
   job: Job;
   match?: Match;
   onApply: (job: Job) => void;
+  saved?: boolean;
+  onToggleSave?: (job: Job) => void;
+  saveDisabled?: boolean;
 }) {
   return (
     <article className="job-card">
@@ -159,6 +169,19 @@ function JobCard({
           <p className="company-name">{job.company_name}</p>
         </div>
         {match && <div className="rank-label">#{match.rank} match</div>}
+        {onToggleSave && (
+          <button
+            className={`save-job-button ${saved ? "save-job-button-active" : ""}`}
+            type="button"
+            aria-label={saved ? `Remove ${job.title} from saved jobs` : `Save ${job.title}`}
+            aria-pressed={saved}
+            title={saved ? "Remove saved job" : "Save job"}
+            disabled={saveDisabled}
+            onClick={() => onToggleSave(job)}
+          >
+            <Icon name="bookmark" size={18} />
+          </button>
+        )}
       </div>
       <div className="job-facts">
         <span><Icon name="pin" size={15} />{job.location}</span>
@@ -222,6 +245,8 @@ export default function Home() {
   const [dataLoading, setDataLoading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [savedJobs, setSavedJobs] = useState<Job[]>([]);
+  const [savingJobId, setSavingJobId] = useState<number | null>(null);
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
@@ -311,17 +336,19 @@ export default function Home() {
     async function loadDashboardData() {
       try {
         if (user?.role === "candidate") {
-          const [dashboard, resumeResult, applicationResult, jobResult] = await Promise.all([
+          const [dashboard, resumeResult, applicationResult, jobResult, savedResult] = await Promise.all([
             apiRequest<CandidateDashboard>("/dashboard/candidate", { token }),
             apiRequest<{ total_resumes: number; resumes: Resume[] }>("/resumes/", { token }),
             apiRequest<Application[]>("/applications/mine", { token }),
             apiRequest<{ total: number; jobs: Job[] }>("/jobs/public"),
+            apiRequest<{ total: number; jobs: Job[] }>("/jobs/saved", { token }),
           ]);
           if (!active) return;
           setCandidateDashboard(dashboard);
           setResumes(resumeResult.resumes);
           setApplications(applicationResult);
           setJobs(jobResult.jobs.map((job) => ({ ...job, id: job.job_id ?? job.id })));
+          setSavedJobs(savedResult.jobs.map((job) => ({ ...job, id: job.job_id ?? job.id })));
           setSelectedResume((current) => current || String(resumeResult.resumes[0]?.resume_id ?? ""));
         } else {
           const [dashboard, jobResult] = await Promise.all([
@@ -369,7 +396,7 @@ export default function Home() {
   useEffect(() => {
     if (view !== "applicants" || !token || !selectedJob) return;
     let active = true;
-    apiRequest<Applicant[]>(`/applications/job/${selectedJob}`, { token })
+    apiRequest<Applicant[]>(`/matching/job/${selectedJob}/applicants`, { token })
       .then((result) => {
         if (active) setApplicants(result);
       })
@@ -381,11 +408,23 @@ export default function Home() {
     };
   }, [view, token, selectedJob, refreshKey, showNotice]);
 
+  useEffect(() => {
+    if (!authOpen) return;
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setAuthOpen(false);
+    }
+
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [authOpen]);
+
   const candidateViews = useMemo(
     () => [
       { id: "overview" as View, label: "Overview", icon: "grid" },
       { id: "discover" as View, label: "Discover jobs", icon: "search" },
       { id: "matches" as View, label: "My matches", icon: "spark" },
+      { id: "saved" as View, label: "Saved jobs", icon: "bookmark" },
       { id: "applications" as View, label: "Applications", icon: "file" },
     ],
     [],
@@ -459,6 +498,7 @@ export default function Home() {
     setRecruiterDashboard(null);
     setApplications([]);
     setResumes([]);
+    setSavedJobs([]);
     setView("overview");
     showNotice("You have signed out.", "info");
   }
@@ -538,6 +578,37 @@ export default function Home() {
       showNotice((error as Error).message, "error");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function toggleSavedJob(job: Job) {
+    if (!user || !token) {
+      setAuthMode("login");
+      setAuthOpen(true);
+      return;
+    }
+    if (user.role !== "candidate") return;
+
+    const alreadySaved = savedJobs.some((savedJob) => savedJob.id === job.id);
+    setSavingJobId(job.id);
+    try {
+      await apiRequest(`/jobs/${job.id}/save`, {
+        method: alreadySaved ? "DELETE" : "POST",
+        token,
+      });
+      setSavedJobs((current) =>
+        alreadySaved
+          ? current.filter((savedJob) => savedJob.id !== job.id)
+          : [{ ...job }, ...current],
+      );
+      showNotice(
+        alreadySaved ? "Job removed from saved jobs." : "Job added to saved jobs.",
+        "success",
+      );
+    } catch (error) {
+      showNotice((error as Error).message, "error");
+    } finally {
+      setSavingJobId(null);
     }
   }
 
@@ -623,6 +694,11 @@ export default function Home() {
     setMobileNavOpen(false);
   }
 
+  function openAuth(mode: "login" | "register") {
+    setAuthMode(mode);
+    setAuthOpen(true);
+  }
+
   const displayName = user?.name.split(" ")[0] ?? "there";
 
   return (
@@ -630,9 +706,9 @@ export default function Home() {
       <AppHeader
         user={user}
         onSignIn={() => {
-          setAuthMode("login");
-          setAuthOpen(true);
+          openAuth("login");
         }}
+        onGetStarted={() => openAuth("register")}
         onSignOut={signOut}
       />
 
@@ -681,10 +757,10 @@ export default function Home() {
               <div className="hero-match-card">
                 <div className="hero-match-top">
                   <span className="hero-card-icon"><Icon name="spark" size={20} /></span>
-                  <span className="live-dot">LIVE MATCH</span>
+                  <span className="preview-label">MATCH PREVIEW</span>
                 </div>
                 <div className="hero-match-score">94<span>%</span></div>
-                <p>alignment score</p>
+                <p>illustrative match score</p>
                 <div className="match-meter"><span /></div>
                 <div className="hero-person">
                   <span className="avatar avatar-large">AS</span>
@@ -716,7 +792,14 @@ export default function Home() {
             {jobs.length ? (
               <div className="job-grid">
                 {jobs.slice(0, 6).map((job) => (
-                  <JobCard key={job.id} job={job} onApply={applyForJob} />
+                  <JobCard
+                    key={job.id}
+                    job={job}
+                    onApply={applyForJob}
+                    saved={savedJobs.some((savedJob) => savedJob.id === job.id)}
+                    onToggleSave={toggleSavedJob}
+                    saveDisabled={savingJobId === job.id}
+                  />
                 ))}
               </div>
             ) : (
@@ -732,7 +815,7 @@ export default function Home() {
           </section>
           <section className="cta-band">
             <div><span className="eyebrow">READY WHEN YOU ARE</span><h2>Your next great move is closer than you think.</h2></div>
-            <button className="button button-light" onClick={() => setAuthOpen(true)}>
+            <button className="button button-light" onClick={() => openAuth("register")}>
               Create your free account <Icon name="arrow" size={16} />
             </button>
           </section>
@@ -742,6 +825,8 @@ export default function Home() {
           <button
             className="mobile-menu-button"
             aria-label="Toggle navigation"
+            aria-expanded={mobileNavOpen}
+            aria-controls="workspace-navigation"
             onClick={() => setMobileNavOpen((open) => !open)}
           >
             <Icon name="menu" />
@@ -752,11 +837,12 @@ export default function Home() {
               <div><strong>{user.name}</strong><span>{user.role === "candidate" ? "Candidate account" : "Recruiter account"}</span></div>
             </div>
             <div className="sidebar-label">WORKSPACE</div>
-            <nav className="side-nav" aria-label="Workspace navigation">
+            <nav className="side-nav" id="workspace-navigation" aria-label="Workspace navigation">
               {views.map((item) => (
                 <button
                   className={`nav-item ${view === item.id ? "nav-item-active" : ""}`}
                   key={item.id}
+                  aria-current={view === item.id ? "page" : undefined}
                   onClick={() => navigate(item.id)}
                 >
                   <Icon name={item.icon} size={18} />
@@ -785,8 +871,8 @@ export default function Home() {
             <div className="workspace-heading">
               <div>
                 <div className="eyebrow">{user.role === "candidate" ? "CANDIDATE SPACE" : "RECRUITER SPACE"}</div>
-                <h1>{view === "overview" ? `Good to see you, ${displayName}.` : view === "discover" ? "Find your next role." : view === "matches" ? "Your strongest matches." : view === "applications" ? "Your applications." : view === "jobs" ? "Your job listings." : "Meet your applicants."}</h1>
-                <p>{view === "overview" ? "Here’s what’s happening with your career today." : view === "discover" ? "Explore opportunities selected for your next chapter." : view === "matches" ? "See where your experience aligns—and what you could build next." : view === "applications" ? "Follow each application from submission to decision." : view === "jobs" ? "Create, publish, and manage roles for your team." : "Review candidates and move promising applications forward."}</p>
+                <h1>{view === "overview" ? `Good to see you, ${displayName}.` : view === "discover" ? "Find your next role." : view === "matches" ? "Your strongest matches." : view === "saved" ? "Your saved jobs." : view === "applications" ? "Your applications." : view === "jobs" ? "Your job listings." : "Meet your applicants."}</h1>
+                <p>{view === "overview" ? "Here’s what’s happening with your career today." : view === "discover" ? "Explore opportunities selected for your next chapter." : view === "matches" ? "See where your experience aligns—and what you could build next." : view === "saved" ? "Keep promising opportunities in one place and come back when you’re ready." : view === "applications" ? "Follow each application from submission to decision." : view === "jobs" ? "Create, publish, and manage roles for your team." : "Review candidates and move promising applications forward."}</p>
               </div>
               {view === "overview" && user.role === "candidate" && (
                 <button className="button button-primary" onClick={() => navigate("discover")}>Explore roles <Icon name="arrow" size={16} /></button>
@@ -807,6 +893,9 @@ export default function Home() {
                 onUpload={uploadResume}
                 onView={navigate}
                 onApply={applyForJob}
+                savedJobs={savedJobs}
+                onToggleSave={toggleSavedJob}
+                savingJobId={savingJobId}
               />
             )}
             {view === "overview" && user.role === "recruiter" && (
@@ -820,7 +909,7 @@ export default function Home() {
                   <button className="button button-primary" type="submit" disabled={loading}>Search roles</button>
                 </form>
                 <div className="section-heading compact-heading"><div><h2>Open roles for you</h2><p>{jobs.length} opportunities available</p></div></div>
-                {jobs.length ? <div className="job-grid">{jobs.map((job) => <JobCard key={job.id} job={job} onApply={applyForJob} />)}</div> : <EmptyState title="No roles match this search" text="Try another title or location." action="Clear filters" onAction={() => { setKeyword(""); setLocation(""); void loadPublicJobs(); }} />}
+                {jobs.length ? <div className="job-grid">{jobs.map((job) => <JobCard key={job.id} job={job} onApply={applyForJob} saved={savedJobs.some((savedJob) => savedJob.id === job.id)} onToggleSave={toggleSavedJob} saveDisabled={savingJobId === job.id} />)}</div> : <EmptyState title="No roles match this search" text="Try another title or location." action="Clear filters" onAction={() => { setKeyword(""); setLocation(""); void loadPublicJobs(); }} />}
               </section>
             )}
             {view === "matches" && (
@@ -832,7 +921,32 @@ export default function Home() {
                     {resumes.map((resume) => <option key={resume.resume_id} value={resume.resume_id}>{resume.file_name} · {resume.status}</option>)}
                   </select>
                 </div>
-                {!resumes.length ? <EmptyState title="Add a resume to see your matches" text="Upload a PDF or DOCX and we’ll show how your experience aligns with open roles." action="Upload resume" onAction={() => navigate("overview")} /> : matches.length ? <div className="job-grid">{matches.map((match) => { const job = jobs.find((item) => item.id === match.job_id) ?? { id: match.job_id, title: match.job_title, company_name: match.company_name, location: match.location, description: "", required_skills: [], experience_required: null }; return <JobCard key={match.job_id} job={job} match={match} onApply={applyForJob} />; })}</div> : !dataLoading ? <EmptyState title="No matches yet" text="New published jobs will appear here after matching your resume." action="Browse all jobs" onAction={() => navigate("discover")} /> : null}
+                {!resumes.length ? <EmptyState title="Add a resume to see your matches" text="Upload a PDF or DOCX and we’ll show how your experience aligns with open roles." action="Upload resume" onAction={() => navigate("overview")} /> : matches.length ? <div className="job-grid">{matches.map((match) => { const job = jobs.find((item) => item.id === match.job_id) ?? { id: match.job_id, title: match.job_title, company_name: match.company_name, location: match.location, description: "", required_skills: [], experience_required: null }; return <JobCard key={match.job_id} job={job} match={match} onApply={applyForJob} saved={savedJobs.some((savedJob) => savedJob.id === job.id)} onToggleSave={toggleSavedJob} saveDisabled={savingJobId === job.id} />; })}</div> : !dataLoading ? <EmptyState title="No matches yet" text="New published jobs will appear here after matching your resume." action="Browse all jobs" onAction={() => navigate("discover")} /> : null}
+              </section>
+            )}
+            {view === "saved" && user.role === "candidate" && (
+              <section className="content-section">
+                {savedJobs.length ? (
+                  <div className="job-grid">
+                    {savedJobs.map((job) => (
+                      <JobCard
+                        key={job.id}
+                        job={job}
+                        onApply={applyForJob}
+                        saved
+                        onToggleSave={toggleSavedJob}
+                        saveDisabled={savingJobId === job.id}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    title="No saved jobs yet"
+                    text="Bookmark roles you like and they’ll be waiting here."
+                    action="Discover jobs"
+                    onAction={() => navigate("discover")}
+                  />
+                )}
               </section>
             )}
             {view === "applications" && (
@@ -922,17 +1036,23 @@ function CandidateOverview({
   resumes,
   applications,
   jobs,
+  savedJobs,
   onUpload,
   onView,
   onApply,
+  onToggleSave,
+  savingJobId,
 }: {
   dashboard: CandidateDashboard | null;
   resumes: Resume[];
   applications: Application[];
   jobs: Job[];
+  savedJobs: Job[];
   onUpload: (file?: File) => void;
   onView: (view: View) => void;
   onApply: (job: Job) => void;
+  onToggleSave: (job: Job) => void;
+  savingJobId: number | null;
 }) {
   const metrics = dashboard?.metrics ?? { resumes: resumes.length, applications: applications.length, shortlisted: 0 };
   return (
@@ -946,7 +1066,70 @@ function CandidateOverview({
       <div className="overview-columns">
         <section className="panel-card">
           <div className="panel-heading"><div><span className="eyebrow">YOUR PROFILE</span><h2>Resume &amp; matches</h2></div><span className="panel-icon"><Icon name="spark" size={19} /></span></div>
-          {resumes.length ? <div className="resume-list">{resumes.map((resume) => <div className="resume-row" key={resume.resume_id}><span className="resume-file-icon"><Icon name="file" size={18} /></span><div className="resume-copy"><strong>{resume.file_name}</strong><span>Uploaded resume</span></div><span className={statusClass(resume.status)}>{resume.status}</span></div>)}</div> : <div className="resume-empty"><span className="resume-empty-icon"><Icon name="upload" size={22} /></span><div><strong>Give your profile a head start</strong><p>Upload a PDF or DOCX resume to see transparent job matches.</p></div></div>}
+          {resumes.length ? (
+            <div className="resume-list">
+              {resumes.map((resume) => (
+                <article className="resume-entry" key={resume.resume_id}>
+                  <div className="resume-row">
+                    <span className="resume-file-icon"><Icon name="file" size={18} /></span>
+                    <div className="resume-copy">
+                      <strong>{resume.file_name}</strong>
+                      <span>Uploaded resume</span>
+                    </div>
+                    <span className={statusClass(resume.status)}>{resume.status}</span>
+                  </div>
+                  <details className="resume-analysis">
+                    <summary>View extracted analysis</summary>
+                    <div className="resume-analysis-content">
+                      <div>
+                        <strong>Experience</strong>
+                        <span>
+                          {resume.experience_years != null
+                            ? `${resume.experience_years}+ years`
+                            : "Not identified"}
+                        </span>
+                      </div>
+                      <div>
+                        <strong>Skills</strong>
+                        {resume.skills?.length ? (
+                          <div className="resume-analysis-skills">
+                            {resume.skills.map((skill) => (
+                              <span className="skill-chip" key={skill}>{skill}</span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span>No skills detected</span>
+                        )}
+                      </div>
+                      <div>
+                        <strong>Education</strong>
+                        {resume.education?.length ? (
+                          <ul>
+                            {resume.education.map((item, index) => (
+                              <li key={`${item}-${index}`}>{item}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span>No education details detected</span>
+                        )}
+                      </div>
+                      <p className="resume-analysis-note">
+                        Automatically extracted from the resume; please verify details.
+                      </p>
+                    </div>
+                  </details>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="resume-empty">
+              <span className="resume-empty-icon"><Icon name="upload" size={22} /></span>
+              <div>
+                <strong>Give your profile a head start</strong>
+                <p>Upload a PDF or DOCX resume to see transparent job matches.</p>
+              </div>
+            </div>
+          )}
           <div className="panel-actions">
             <label className="button button-primary button-small upload-label">
               <Icon name="upload" size={16} /> {resumes.length ? "Upload another" : "Upload a resume"}
@@ -961,7 +1144,7 @@ function CandidateOverview({
         </section>
       </div>
       <div className="section-heading recommended-heading"><div><span className="eyebrow">HANDPICKED FOR YOU</span><h2>Roles worth a closer look</h2></div><button className="text-button" onClick={() => onView("discover")}>Browse all <Icon name="arrow" size={14} /></button></div>
-      {jobs.length ? <div className="job-grid">{jobs.slice(0, 2).map((job) => <JobCard key={job.id} job={job} onApply={onApply} />)}</div> : <EmptyState title="No open jobs yet" text="Published opportunities will appear here as soon as they’re available." action="Explore jobs" onAction={() => onView("discover")} />}
+      {jobs.length ? <div className="job-grid">{jobs.slice(0, 2).map((job) => <JobCard key={job.id} job={job} onApply={onApply} saved={savedJobs.some((savedJob) => savedJob.id === job.id)} onToggleSave={onToggleSave} saveDisabled={savingJobId === job.id} />)}</div> : <EmptyState title="No open jobs yet" text="Published opportunities will appear here as soon as they’re available." action="Explore jobs" onAction={() => onView("discover")} />}
     </div>
   );
 }
@@ -1040,7 +1223,16 @@ function ApplicantCard({
 }) {
   return <article className="applicant-card">
     <div className="applicant-top"><span className="avatar avatar-large">{initials(applicant.candidate_name)}</span><div><h3>{applicant.candidate_name}</h3><span>{applicant.candidate_email}</span></div><strong className="applicant-score">{applicant.match_score != null ? `${Math.round(applicant.match_score)}%` : "—"}<small>match</small></strong></div>
-    <div className="applicant-meta"><span><Icon name="clock" size={15} />{applicant.experience_years != null ? `${applicant.experience_years} years experience` : "Experience not listed"}</span><span className={statusClass(applicant.status)}>{applicant.status}</span></div>
+    <div className="applicant-meta"><span><Icon name="clock" size={15} />{applicant.experience_years != null ? `${applicant.experience_years} years experience` : "Experience not listed"}</span><span className="rank-label">Rank #{applicant.rank}</span><span className={statusClass(applicant.status)}>{applicant.status}</span></div>
+    <div className="match-details">
+      <div><strong>Matched skills</strong><span>{applicant.matched_skills.join(", ") || "No required skills matched"}</span></div>
+      <div><strong>Skill gaps</strong><span>{applicant.missing_skills.join(", ") || "All listed skills match"}</span></div>
+    </div>
+    <div className="score-signals" aria-label="Applicant match score details">
+      <ScoreSignal label="Skills" value={applicant.score_breakdown.skills} />
+      <ScoreSignal label="Role relevance" value={applicant.score_breakdown.content_relevance} />
+      {applicant.score_breakdown.experience_fit != null && <ScoreSignal label="Experience" value={applicant.score_breakdown.experience_fit} />}
+    </div>
     <div className="skill-list">{applicant.resume_skills?.length ? applicant.resume_skills.slice(0, 7).map((skill) => <span className="skill-chip" key={skill}>{skill}</span>) : <span className="muted-copy">No extracted skills yet</span>}</div>
     <div className="applicant-action"><label htmlFor={`status-${applicant.application_id}`}>Update stage</label><select id={`status-${applicant.application_id}`} value={applicant.status} onChange={(event) => onStatus(applicant.application_id, event.target.value)}><option value="submitted">Submitted</option><option value="reviewing">Reviewing</option><option value="shortlisted">Shortlisted</option><option value="interview">Interview</option><option value="rejected">Rejected</option><option value="hired">Hired</option></select></div>
   </article>;

@@ -1,12 +1,12 @@
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from database.connection import get_db
-from database.models import Job, Resume, MatchResult, Explanation
+from database.models import Application, Job, MatchResult, Resume
 from routers.auth import get_current_user
-from modules.matching_engine import build_job_profile, build_resume_profile, score_profiles
 from modules.ranking_engine import rank_matches
+from services.matching_service import persist_match_result, score_resume_for_job
 
 
 router = APIRouter(
@@ -74,20 +74,8 @@ def match_resume_with_jobs(
     ).order_by(Job.created_at.desc()).all()
 
     results = []
-    resume_profile = build_resume_profile(
-        resume.extracted_text or "",
-        skills=resume.skills or [],
-        experience_years=resume.experience_years,
-    )
-
     for job in jobs:
-        job_profile = build_job_profile(
-            job.title,
-            job.description,
-            required_skills=job.required_skills or [],
-            experience_required=job.experience_required,
-        )
-        explanation = score_profiles(resume_profile, job_profile)
+        explanation = score_resume_for_job(resume, job)
 
         results.append({
             "job_id": job.id,
@@ -104,43 +92,37 @@ def match_resume_with_jobs(
 
     results = rank_matches(results)
 
-    existing_matches = db.query(MatchResult).filter(
-        MatchResult.resume_id == resume.id,
-        MatchResult.job_id.in_([job.id for job in jobs]),
-    ).all() if jobs else []
-    existing_by_job_id = {match.job_id: match for match in existing_matches}
     jobs_by_id = {job.id: job for job in jobs}
+    existing_matches = (
+        db.query(MatchResult)
+        .options(joinedload(MatchResult.explanation))
+        .filter(
+            MatchResult.resume_id == resume.id,
+            MatchResult.job_id.in_([job.id for job in jobs]),
+        )
+        .all()
+        if jobs
+        else []
+    )
+    existing_by_job_id = {match.job_id: match for match in existing_matches}
 
     for item in results:
         job = jobs_by_id[item["job_id"]]
-        existing = existing_by_job_id.get(job.id)
-
-        if existing:
-            existing.match_score = item["match_percentage"]
-            existing.rank = item["rank"]
-            if existing.explanation is None:
-                existing.explanation = Explanation(
-                    matched_skills=item["matched_skills"],
-                    missing_skills=item["missing_skills"],
-                    reasoning=item["message"]
-                )
-            else:
-                existing.explanation.matched_skills = item["matched_skills"]
-                existing.explanation.missing_skills = item["missing_skills"]
-                existing.explanation.reasoning = item["message"]
-        else:
-            match = MatchResult(
-                resume_id=resume.id,
-                job_id=job.id,
-                match_score=item["match_percentage"],
-                rank=item["rank"],
-                explanation=Explanation(
-                    matched_skills=item["matched_skills"],
-                    missing_skills=item["missing_skills"],
-                    reasoning=item["message"]
-                )
-            )
-            db.add(match)
+        persist_match_result(
+            db,
+            resume,
+            job,
+            {
+                "match_percentage": item["match_percentage"],
+                "matched_skills": item["matched_skills"],
+                "missing_skills": item["missing_skills"],
+                "score_breakdown": item["score_breakdown"],
+                "reasoning": item["message"],
+            },
+            job_rank=item["rank"],
+            existing_match=existing_by_job_id.get(job.id),
+            lookup_existing=False,
+        )
 
     db.commit()
 
@@ -165,6 +147,99 @@ def match_resume_with_jobs(
             for item in results
         ],
     }
+
+
+@router.get("/job/{job_id}/applicants")
+def rank_applicants_for_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if current_user.role != "recruiter":
+        raise HTTPException(status_code=403, detail="Recruiter access required")
+
+    job = db.query(Job).filter(
+        Job.id == job_id,
+        Job.recruiter_id == current_user.user_id,
+    ).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    applications = (
+        db.query(Application)
+        .options(
+            joinedload(Application.resume),
+            joinedload(Application.candidate),
+        )
+        .filter(Application.job_id == job.id)
+        .all()
+    )
+    results = []
+    applications_by_id = {}
+
+    for application in applications:
+        score = score_resume_for_job(application.resume, job)
+        applications_by_id[application.application_id] = application
+        results.append({
+            "application_id": application.application_id,
+            "candidate_id": application.candidate_id,
+            "candidate_name": application.candidate.name,
+            "candidate_email": application.candidate.email,
+            "resume_id": application.resume_id,
+            "resume_skills": application.resume.skills or [],
+            "experience_years": application.resume.experience_years,
+            "status": application.status,
+            "match_score": score["match_percentage"],
+            "match_percentage": score["match_percentage"],
+            "matched_skills": score["matched_skills"],
+            "missing_skills": score["missing_skills"],
+            "score_breakdown": score["score_breakdown"],
+            "message": score["reasoning"],
+            "applied_at": (
+                application.created_at.isoformat()
+                if application.created_at
+                else None
+            ),
+        })
+
+    ranked_results = rank_matches(results)
+    resume_ids = [application.resume_id for application in applications]
+    existing_matches = (
+        db.query(MatchResult)
+        .options(joinedload(MatchResult.explanation))
+        .filter(
+            MatchResult.job_id == job.id,
+            MatchResult.resume_id.in_(resume_ids),
+        )
+        .all()
+        if resume_ids
+        else []
+    )
+    existing_by_resume_id = {
+        match.resume_id: match for match in existing_matches
+    }
+
+    for item in ranked_results:
+        application = applications_by_id[item["application_id"]]
+        application.match_score = item["match_percentage"]
+        persist_match_result(
+            db,
+            application.resume,
+            job,
+            {
+                "match_percentage": item["match_percentage"],
+                "matched_skills": item["matched_skills"],
+                "missing_skills": item["missing_skills"],
+                "score_breakdown": item["score_breakdown"],
+                "reasoning": item["message"],
+            },
+            candidate_rank=item["rank"],
+            existing_match=existing_by_resume_id.get(application.resume_id),
+            lookup_existing=False,
+        )
+
+    db.commit()
+    return ranked_results
 
 
 # -----------------------------------------

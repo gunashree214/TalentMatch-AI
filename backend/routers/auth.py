@@ -1,10 +1,9 @@
 
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
-import bcrypt
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Header, status
 from sqlalchemy.orm import Session
@@ -12,6 +11,12 @@ from sqlalchemy.orm import Session
 from database.connection import get_db
 from database.models import User
 from schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from services.auth_service import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    verify_password,
+)
 
 logger = logging.getLogger("talentmatch.auth")
 
@@ -20,79 +25,6 @@ router = APIRouter(
     prefix="/auth",
     tags=["Authentication"]
 )
-
-
-def get_jwt_secret():
-    secret = os.getenv("JWT_SECRET")
-
-    if not secret:
-        raise RuntimeError("JWT_SECRET is missing in .env")
-
-    return secret
-
-
-def get_jwt_algorithm():
-    return os.getenv("JWT_ALGORITHM", "HS256")
-
-
-# --------------------------------
-# PASSWORD FUNCTIONS
-# --------------------------------
-
-def hash_password(password: str) -> str:
-    password_bytes = password.encode("utf-8")
-
-    if len(password_bytes) > 72:
-        raise HTTPException(
-            status_code=400,
-            detail="Password must not exceed 72 UTF-8 bytes"
-        )
-
-    hashed = bcrypt.hashpw(
-        password_bytes,
-        bcrypt.gensalt()
-    )
-
-    return hashed.decode("utf-8")
-
-
-def verify_password(password: str, hashed_password: str) -> bool:
-    try:
-        password_bytes = password.encode("utf-8")
-
-        if len(password_bytes) > 72:
-            return False
-
-        return bcrypt.checkpw(
-            password_bytes,
-            hashed_password.encode("utf-8")
-        )
-
-    except (ValueError, TypeError):
-        return False
-
-
-# --------------------------------
-# JWT TOKEN
-# --------------------------------
-
-def create_access_token(user: User) -> str:
-
-    payload = {
-        "sub": str(user.user_id),
-        "role": user.role,
-        "email": user.email,
-        "iat": datetime.now(timezone.utc),
-        "exp": datetime.now(timezone.utc) + timedelta(
-            minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
-        ),
-    }
-
-    return jwt.encode(
-        payload,
-        get_jwt_secret(),
-        algorithm=get_jwt_algorithm()
-    )
 
 
 # --------------------------------
@@ -115,10 +47,15 @@ def register(
             detail="Email already registered"
         )
 
+    try:
+        password_hash = hash_password(data.password)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
     new_user = User(
         name=data.name,
         email=data.email,
-        password_hash=hash_password(data.password),
+        password_hash=password_hash,
         role=data.role,
         is_active=True
     )
@@ -205,11 +142,7 @@ def get_current_user(
     token = authorization.split(" ", 1)[1]
 
     try:
-        payload = jwt.decode(
-            token,
-            get_jwt_secret(),
-            algorithms=[get_jwt_algorithm()]
-        )
+        payload = decode_access_token(token)
 
         user_id = int(payload["sub"])
 

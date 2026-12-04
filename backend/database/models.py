@@ -29,6 +29,11 @@ class User(Base):
     jobs = relationship("Job", back_populates="recruiter")
     resumes = relationship("Resume", back_populates="user")
     applications = relationship("Application", back_populates="candidate")
+    saved_jobs = relationship(
+        "SavedJob",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
 
 # =====================================================
@@ -67,6 +72,30 @@ class Job(Base):
     recruiter = relationship("User", back_populates="jobs")
     matches = relationship("MatchResult", back_populates="job")
     applications = relationship("Application", back_populates="job")
+    saved_by = relationship(
+        "SavedJob",
+        back_populates="job",
+        cascade="all, delete-orphan",
+    )
+
+
+class SavedJob(Base):
+    __tablename__ = "saved_jobs"
+
+    user_id = Column(
+        Integer,
+        ForeignKey("users.user_id"),
+        primary_key=True,
+    )
+    job_id = Column(
+        Integer,
+        ForeignKey("jobs.id"),
+        primary_key=True,
+    )
+    created_at = Column(DateTime, server_default=func.now())
+
+    user = relationship("User", back_populates="saved_jobs")
+    job = relationship("Job", back_populates="saved_by")
 
 
 # =====================================================
@@ -128,6 +157,7 @@ class MatchResult(Base):
 
     match_score = Column(Float, nullable=False)
     rank = Column(Integer, nullable=True)
+    candidate_rank = Column(Integer, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     resume = relationship("Resume", back_populates="matches")
@@ -158,6 +188,7 @@ class Explanation(Base):
 
     matched_skills = Column(JSON, nullable=True)
     missing_skills = Column(JSON, nullable=True)
+    score_breakdown = Column(JSON, nullable=True)
     reasoning = Column(Text, nullable=True)
 
     match_result = relationship(
@@ -178,6 +209,7 @@ class Application(Base):
             "job_id",
             name="uq_candidate_job_application"
         ),
+        Index("ix_application_job_id", "job_id"),
         Index("ix_application_status", "status"),
     )
 
